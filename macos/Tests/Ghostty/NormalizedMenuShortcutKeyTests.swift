@@ -47,6 +47,14 @@ struct NormalizedMenuShortcutKeyTests {
         #expect(key?.modifierFlags == expected)
     }
 
+    @Test func shiftedPunctuationPreservesShift() {
+        let key = Key(keyEquivalent: "[", modifiers: [.command, .shift])
+        let expected = NSEvent.ModifierFlags([.command, .shift])
+        #expect(key?.modifierFlags == expected)
+        #expect(key == Key(keyEquivalent: "[", modifiers: [.command, .shift]))
+        #expect(key != Key(keyEquivalent: "[", modifiers: .command))
+    }
+
     // MARK: - Equality / Hashing
 
     @Test func sameKeyAndModsAreEqual() {
