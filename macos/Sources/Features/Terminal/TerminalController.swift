@@ -46,6 +46,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// changes in the list.
     private var tabWindowsHash: Int = 0
 
+    /// Return to the tab that created this one when closing the selected tab.
+    private weak var parentTabWindow: NSWindow?
+
     /// The initial window presentation is deferred by one runloop turn in a few places so
     /// AppKit can settle tab/window state first. Close actions must cancel it to avoid
     /// re-showing a tab/window that was already closed.
@@ -182,6 +185,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // If our surface tree is now nil then we close our window.
         if to.isEmpty {
+            selectTabBeforeClosing()
             self.window?.close()
         }
     }
@@ -481,6 +485,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 tabCreated = parent.addTabbedWindowSafely(window, ordered: .above)
             }
             if tabCreated {
+                controller.parentTabWindow = parent
+
                 // We set the selectedWindow early here because we want the next window
                 // to become first responder as quickly as possible. Usually this is
                 // set while `-[NSWindowController showWindow:]` is called, but we're
@@ -755,22 +761,24 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         window.close()
     }
 
-    /// Honor window-close-tab-focus before this tab's window closes. By
-    /// default AppKit selects the right neighbor when the selected tab
-    /// closes; `left` selects the left neighbor instead. Only reroutes
-    /// when we're closing the currently selected tab and a left neighbor
-    /// exists.
+    /// AppKit selects the right neighbor by default. Select an alternative
+    /// before close() so its surface also receives keyboard focus.
     private func selectTabBeforeClosing() {
-        guard ghostty.config.windowCloseTabFocus == .left,
-              let window,
+        guard let window,
               let tabGroup = window.tabGroup,
-              tabGroup.selectedWindow == window,
-              let index = tabGroup.windows.firstIndex(of: window),
-              index > 0 else { return }
+              tabGroup.selectedWindow === window else { return }
 
-        // Select the tab the same way goto_tab does so it also becomes
-        // key and its surface gets keyboard focus.
-        tabGroup.windows[index - 1].makeKeyAndOrderFront(nil)
+        switch ghostty.config.windowCloseTabFocus {
+        case .right:
+            return
+        case .left:
+            guard let index = tabGroup.windows.firstIndex(of: window), index > 0 else { return }
+            tabGroup.windows[index - 1].makeKeyAndOrderFront(nil)
+        case .source:
+            guard let parentTabWindow,
+                  tabGroup.windows.contains(where: { $0 === parentTabWindow }) else { return }
+            parentTabWindow.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func closeOtherTabsImmediately() {

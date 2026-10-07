@@ -2323,6 +2323,10 @@ keybind: Keybinds = .{},
 ///
 ///   * `left` - Focus the tab to the left of the closed tab.
 ///
+///   * `source` - On macOS, focus the tab that opened the closed tab.
+///     If the source is no longer in the same window, or on other
+///     platforms, use the same behavior as `right`.
+///
 /// Left and right refer to the tab bar as displayed, so they keep their
 /// meaning in right-to-left locales where the tab bar is mirrored.
 ///
@@ -9587,6 +9591,7 @@ pub const WindowNewTabPosition = enum {
 pub const WindowCloseTabFocus = enum {
     right,
     left,
+    source,
 };
 
 /// See macos-dock-drop-behavior

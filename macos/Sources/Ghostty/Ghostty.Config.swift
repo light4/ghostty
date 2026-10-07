@@ -840,6 +840,7 @@ extension Ghostty.Config {
     enum WindowCloseTabFocus: String {
         case right
         case left
+        case source
     }
 
     enum MacHidden: String {
