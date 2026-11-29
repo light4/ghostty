@@ -220,6 +220,20 @@ extension Ghostty {
         private(set) var terminalSession: TerminalSession?
         private var terminalSessionTimer: Timer?
 
+        /// This surface's Program Resume Protocol (OSC 7577) token. A new one
+        /// is made for every surface, including restored ones.
+        private let programResumeToken = ProgramResume.makeToken()
+
+        /// The accepted OSC 7577 record: the command that resumes the program
+        /// running in this surface. Last write wins; programs that report
+        /// remove the token from their children.
+        private(set) var programResumeRecord: ProgramResumeRecord? {
+            didSet {
+                guard programResumeRecord != oldValue else { return }
+                restorationDidChange()
+            }
+        }
+
         // This is the title from the terminal. This is nil if we're currently using
         // the terminal title as the main title property. If the title is set manually
         // by the user, this is set to the prior value (which may be empty, but non-nil).
@@ -390,7 +404,10 @@ extension Ghostty {
             ) { [weak self] event in self?.localEventHandler(event) }
 
             // Setup our surface. This will also initialize all the terminal IO.
-            let surface_cfg = baseConfig ?? SurfaceConfiguration()
+            var surface_cfg = baseConfig ?? SurfaceConfiguration()
+            // Offer the Program Resume Protocol with this surface's own token.
+            // libghostty never passes on a token inherited by the app.
+            surface_cfg.environmentVariables[ProgramResume.tokenKey] = programResumeToken
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
                 ghostty_surface_new(app, &surface_cfg_c)
             }
@@ -1905,12 +1922,54 @@ extension Ghostty {
         }
 
         private func updateTerminalSession() {
+            // A record only makes sense while its owner runs in this surface.
+            if let record = programResumeRecord, !ProgramResume.isAlive(record.owner) {
+                programResumeRecord = nil
+            }
             let session = TerminalSession.current(for: surfaceModel, cwd: pwd)
             guard session != terminalSession else { return }
             terminalSession = session
+            restorationDidChange()
+        }
+
+        private func restorationDidChange() {
             invalidateRestorableState()
             window?.invalidateRestorableState()
             (window?.windowController as? TerminalController)?.terminalSessionDidChange()
+        }
+
+        /// Handles an unverified OSC 7577 report body from libghostty.
+        func programResumeReport(_ body: String) {
+            switch ProgramResume.parse(body, token: programResumeToken) {
+            case .ignored:
+                return
+
+            case .rejected(let pid):
+                // A rejected report still means the owner's command changed.
+                if let pid, programResumeRecord?.owner.pid == pid { programResumeRecord = nil }
+
+            case .accepted(let report):
+                // An earlier report must not replace a later one from the same owner.
+                if let record = programResumeRecord, record.owner.pid == report.pid, report.time < record.time {
+                    return
+                }
+                switch report {
+                case .clear(let pid, _):
+                    if programResumeRecord?.owner.pid == pid { programResumeRecord = nil }
+
+                case .command(let pid, let time, let argv, let cwd):
+                    // Like the protocol, trust any program that holds the token; only
+                    // check that the owner runs as this user on this surface's pty.
+                    guard let owner = ProgramResume.owner(pid: pid, tty: surfaceModel?.ttyName) else {
+                        AppDelegate.logger.info("Rejected a program resume report")
+                        if programResumeRecord?.owner.pid == pid { programResumeRecord = nil }
+                        return
+                    }
+                    programResumeRecord = ProgramResumeRecord(argv: argv, cwd: cwd, owner: owner, time: time)
+                    // Never log the command; its arguments may hold secrets.
+                    AppDelegate.logger.debug("Accepted a program resume report from pid \(pid)")
+                }
+            }
         }
 
         /// Configuration for an equivalent surface in a duplicated tab. It keeps
@@ -1925,6 +1984,14 @@ extension Ghostty {
             // there is no reported pwd, so ask the foreground process instead.
             if let cwd = pwd ?? TerminalSession.foregroundDirectory(for: surfaceModel) {
                 config.workingDirectory = cwd
+            }
+            // A program that reported how to resume itself forks the same way.
+            if let record = programResumeRecord, ProgramResume.isAlive(record.owner) {
+                if let input = record.forkShellInput {
+                    if let cwd = record.cwd { config.workingDirectory = cwd }
+                    config.initialInput = input + "\n"
+                }
+                return config
             }
             if let cwd = config.workingDirectory,
                let command = TerminalSession.current(for: surfaceModel, cwd: cwd, mode: .fork)?.forkCommand {
@@ -1941,6 +2008,7 @@ extension Ghostty {
             case title
             case isUserSetTitle
             case terminalSession
+            case programResume
         }
 
         required convenience init(from decoder: Decoder) throws {
@@ -1959,7 +2027,15 @@ extension Ghostty {
             let isUserSetTitle = try container.decodeIfPresent(Bool.self, forKey: .isUserSetTitle) ?? false
             // A missing or invalid session must never prevent the shell restoring.
             do {
-                if let session = try container.decodeIfPresent(TerminalSession.self, forKey: .terminalSession) {
+                if let record = try container.decodeIfPresent(ProgramResumeRecord.self, forKey: .programResume) {
+                    // A program that sent cwd said the directory matters to it.
+                    if let cwd = record.cwd, !FileManager.default.fileExists(atPath: cwd) {
+                        AppDelegate.logger.warning("Program resume directory is gone; restoring a shell instead")
+                    } else if let input = record.shellInput {
+                        if let cwd = record.cwd { config.workingDirectory = cwd }
+                        config.initialInput = input + "\n"
+                    }
+                } else if let session = try container.decodeIfPresent(TerminalSession.self, forKey: .terminalSession) {
                     if session.cwd == config.workingDirectory, let command = session.resumeCommand {
                         config.initialInput = command + "\n"
                     } else {
@@ -1995,42 +2071,9 @@ extension Ghostty {
                 ? terminalSession
                 : TerminalSession.current(for: surfaceModel, cwd: pwd)
             try container.encodeIfPresent(session, forKey: .terminalSession)
-        }
-    }
-}
-
-// MARK: - Pi Session Restoration
-
-extension Ghostty {
-    /// Validates the exact Pi transcript before generating a resume command.
-    struct PiSession {
-        let sessionId: String
-        let sessionFile: String
-        let cwd: String
-
-        private struct Header: Decodable {
-            let type: String
-            let id: String
-            let cwd: String
-        }
-
-        var isValid: Bool {
-            guard sessionFile.hasPrefix("/"), cwd.hasPrefix("/"),
-                  sessionFile.rangeOfCharacter(from: .controlCharacters) == nil,
-                  let values = try? URL(fileURLWithPath: sessionFile).resourceValues(forKeys: [.isRegularFileKey]),
-                  values.isRegularFile == true else { return false }
-            do {
-                let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: sessionFile))
-                defer { file.closeFile() }
-                // Only the JSONL header is needed, not the potentially large transcript.
-                guard let data = try file.read(upToCount: 16 * 1024),
-                      let newline = data.firstIndex(of: 10) else { return false }
-                let header = try JSONDecoder().decode(Header.self, from: Data(data[..<newline]))
-                return header.type == "session" && header.id == sessionId && header.cwd == cwd
-            } catch {
-                AppDelegate.logger.debug("Cannot read Pi session header: \(error.localizedDescription)")
-                return false
-            }
+            // Keep the record even if its owner just exited: at logout or quit
+            // a program can end shortly before the terminal does.
+            try container.encodeIfPresent(programResumeRecord, forKey: .programResume)
         }
     }
 }

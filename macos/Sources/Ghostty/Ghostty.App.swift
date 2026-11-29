@@ -665,6 +665,9 @@ extension Ghostty {
             case GHOSTTY_ACTION_PWD:
                 pwdChanged(app, target: target, v: action.action.pwd)
 
+            case GHOSTTY_ACTION_PROGRAM_RESUME:
+                programResume(app, target: target, v: action.action.program_resume)
+
             case GHOSTTY_ACTION_OPEN_CONFIG:
                 openConfig(app)
 
@@ -1970,6 +1973,17 @@ extension Ghostty {
             default:
                 assertionFailure()
             }
+        }
+
+        private static func programResume(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s,
+            v: ghostty_action_program_resume_s) {
+            guard target.tag == GHOSTTY_TARGET_SURFACE,
+                  let surface = target.target.surface,
+                  let surfaceView = self.surfaceView(from: surface),
+                  let body = String(cString: v.body, encoding: .utf8) else { return }
+            surfaceView.programResumeReport(body)
         }
 
         private static func setMouseShape(

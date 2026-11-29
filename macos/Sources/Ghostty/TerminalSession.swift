@@ -4,15 +4,19 @@ import Foundation
 
 extension Ghostty {
     /// A tool-specific resume target, never a captured arbitrary command line.
+    ///
+    /// This identifies sessions of tools that do not report how to resume
+    /// themselves. Programs that support the Program Resume Protocol, such as
+    /// Pi, report their own command instead; see ``ProgramResume``.
     struct TerminalSession: Codable, Equatable {
         enum Tool: String, Codable {
-            case pi, claude, codex, copilot, tmux, zellij
+            case claude, codex, copilot, tmux, zellij
 
             /// Whether the tool can start an independent copy of a session.
             /// tmux and Zellij can only attach, which mirrors the same session.
             var supportsFork: Bool {
                 switch self {
-                case .pi, .claude, .codex: return true
+                case .claude, .codex: return true
                 case .copilot, .tmux, .zellij: return false
                 }
             }
@@ -45,16 +49,6 @@ extension Ghostty {
                   sessionId.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             let target = Ghostty.Shell.quote(sessionId)
             switch tool {
-            case .pi:
-                guard let sessionFile,
-                      Ghostty.PiSession(sessionId: sessionId, sessionFile: sessionFile, cwd: cwd).isValid else {
-                    return nil
-                }
-                let file = Ghostty.Shell.quote(sessionFile)
-                switch mode {
-                case .resume: return "pi --session \(file)"
-                case .fork: return "pi --fork \(file)"
-                }
             case .claude, .codex, .copilot:
                 guard UUID(uuidString: sessionId) != nil, let sessionFile,
                       Self.transcript(tool: tool, path: sessionFile, cwd: cwd)?.sessionId == sessionId else { return nil }
@@ -98,11 +92,6 @@ extension Ghostty {
                 tool = Tool(rawValue: executable)
             }
             guard let tool, mode == .resume || tool.supportsFork else { return nil }
-            // Pi overwrites argv and closes its transcript after every append.
-            // Its session-manager plugin provides the exact live TTY mapping.
-            if tool == .pi {
-                return piSession(pid: pid, info: info, tty: surface.ttyName, cwd: cwd)
-            }
             let paths = openFiles(pid)
             if tool == .tmux {
                 return tmuxSession(pid: pid, paths: paths, cwd: cwd)
@@ -135,47 +124,6 @@ extension Ghostty {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
             }
             return path.hasPrefix("/") ? path : nil
-        }
-
-        private struct PiLiveRecord: Decodable {
-            let version: Int
-            let instanceId: String
-            let active: Bool
-            let pid: Int32
-            let sessionId: String
-            let sessionFile: String
-            let tty: String
-            let cwd: String
-            let updatedAt: Double
-        }
-
-        private static func piSession(pid: Int32, info: proc_bsdinfo, tty: String?, cwd: String) -> Self? {
-            guard let tty else { return nil }
-            let liveFile = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".pi/agent/pi-session-manager/by-pid/\(pid).json")
-            guard FileManager.default.fileExists(atPath: liveFile.path) else { return nil }
-            do {
-                let target = liveFile.resolvingSymlinksInPath()
-                let expectedDirectory = liveFile.deletingLastPathComponent().deletingLastPathComponent()
-                    .appendingPathComponent("live").resolvingSymlinksInPath()
-                guard target.deletingLastPathComponent() == expectedDirectory,
-                      let size = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size <= 64 * 1024 else { return nil }
-                let record = try JSONDecoder().decode(PiLiveRecord.self, from: Data(contentsOf: target))
-                let startedAt = Double(info.pbi_start_tvsec) * 1000 + Double(info.pbi_start_tvusec) / 1000
-                // PID, TTY and process start time must all match; crash leftovers
-                // are never mistaken for a newly started process using the same PID.
-                guard record.version == 1, record.active, UUID(uuidString: record.instanceId) != nil,
-                      target.lastPathComponent == "\(record.instanceId).json",
-                      record.pid == pid, record.tty == tty,
-                      record.cwd == cwd, record.updatedAt >= startedAt else { return nil }
-                let session = Self(tool: .pi, sessionId: record.sessionId,
-                                   sessionFile: record.sessionFile, cwd: record.cwd)
-                return session.resumeCommand == nil ? nil : session
-            } catch {
-                AppDelegate.logger.debug("Cannot resolve live Pi session: \(error.localizedDescription)")
-                return nil
-            }
         }
 
         private static func transcript(tool: Tool, path: String, cwd: String) -> Self? {

@@ -595,8 +595,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         /// ``TerminalController/focusedSurfaceDidChange(to:)``
     }
 
-    /// A verified native session can restore even when its tab was opened with
-    /// a custom command. Arbitrary custom commands remain non-restorable.
+    /// A verified native session or an accepted OSC 7577 record can restore even
+    /// when its tab was opened with a custom command. Arbitrary custom commands
+    /// remain non-restorable.
     func terminalSessionDidChange() {
         syncRestoration(ghostty.config)
         invalidateRestorableState()
@@ -606,7 +607,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     private func syncRestoration(_ config: Ghostty.Config) {
         guard isWindowLoaded, let window else { return }
         // Setting all three of these is required for restoration to work.
-        let hasSession = surfaceTree.contains(where: { $0.terminalSession != nil })
+        let hasSession = surfaceTree.contains(where: {
+            $0.terminalSession != nil || $0.programResumeRecord != nil
+        })
         window.isRestorable = (restorable || hasSession) && config.windowSaveState != "never"
         window.restorationClass = TerminalWindowRestoration.self
         window.identifier = .init(String(describing: TerminalWindowRestoration.self))
