@@ -134,6 +134,10 @@ pub const Message = union(enum) {
     /// The terminal has reported a change in the working directory.
     pwd_change: WriteReq,
 
+    /// A Program Resume Protocol (OSC 7577) report body, everything after
+    /// "7577;". It is not verified; the apprt holds the token.
+    program_resume: WriteReq,
+
     /// The terminal encountered a bell character.
     ring_bell,
 
@@ -168,6 +172,7 @@ pub const Message = union(enum) {
             .kitty_clipboard_write => |v| v.destroy(),
             .clipboard_write => |v| v.req.deinit(),
             .pwd_change => |v| v.deinit(),
+            .program_resume => |v| v.deinit(),
             else => {},
         }
     }

@@ -97,6 +97,15 @@ pub const StreamHandler = struct {
     /// True if we have tmux control mode built in.
     pub const tmux_enabled = terminal.options.tmux_control_mode;
 
+    /// The most bytes kept from an OSC sequence the parser does not
+    /// implement. Program Resume Protocol (OSC 7577) reports must fit;
+    /// a truncated report is never forwarded, since its mac cannot be
+    /// verified. Pi, for example, never sends more than 2048 bytes.
+    pub const program_resume_max_bytes = 4096;
+
+    /// The prefix of a Program Resume Protocol report, the OSC number.
+    const program_resume_prefix = "7577;";
+
     pub fn deinit(self: *StreamHandler) void {
         self.apc.deinit();
         self.dcs.deinit();
@@ -383,11 +392,12 @@ pub const StreamHandler = struct {
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
 
+            .osc_unknown => self.oscUnknown(value),
+
             // Unimplemented
             .title_push,
             .title_pop,
             .kitty_dnd,
-            .osc_unknown,
             .program_status,
             => {},
         }
@@ -1870,6 +1880,31 @@ pub const StreamHandler = struct {
         }
     }
 
+    /// Forward Program Resume Protocol (OSC 7577) reports to the surface.
+    /// The body is forwarded exactly as received: the apprt verifies its
+    /// mac over these bytes with the token it gave the surface. Every
+    /// other unknown OSC is ignored, as before.
+    fn oscUnknown(
+        self: *StreamHandler,
+        unknown: terminal.osc.Command.Unknown,
+    ) void {
+        const body = programResumeBody(unknown) orelse return;
+        if (apprt.surface.Message.WriteReq.init(self.alloc, body)) |req| {
+            self.surfaceMessageWriter(.{ .program_resume = req });
+        } else |err| {
+            log.warn("error forwarding program resume report err={}", .{err});
+        }
+    }
+
+    /// The body of an OSC 7577 report, or null if the unknown OSC is not
+    /// one or was not received whole (its mac could not be verified).
+    fn programResumeBody(unknown: terminal.osc.Command.Unknown) ?[]const u8 {
+        if (unknown.truncated) return null;
+        if (!std.mem.startsWith(u8, unknown.content, program_resume_prefix)) return null;
+        const body = unknown.content[program_resume_prefix.len..];
+        return if (body.len == 0) null else body;
+    }
+
     fn showDesktopNotification(
         self: *StreamHandler,
         title: []const u8,
@@ -2034,6 +2069,32 @@ test "osc7Host accepts hostnames that are not RFC 1123" {
         });
         var buf: [std.Io.net.HostName.max_len]u8 = undefined;
         try testing.expectEqualStrings(case.host, try osc7Host(uri, &buf));
+    }
+}
+
+test "programResumeBody forwards only whole OSC 7577 reports" {
+    const testing = std.testing;
+    const body = "pid=1:time=2:clear=1:mac=" ++ "0123456789abcdef" ++
+        "0123456789abcdef" ++ "0123456789abcdef" ++ "0123456789abcdef";
+
+    try testing.expectEqualStrings(body, StreamHandler.programResumeBody(.{
+        .content = "7577;" ++ body,
+        .truncated = false,
+        .terminator = .st,
+    }).?);
+    // A truncated report cannot be verified and must be ignored.
+    try testing.expect(StreamHandler.programResumeBody(.{
+        .content = "7577;" ++ body,
+        .truncated = true,
+        .terminator = .st,
+    }) == null);
+    // Other unknown OSCs, including ones sharing the digits, are ignored.
+    for ([_][]const u8{ "7577", "7577;", "75770;x", "7400;status=busy" }) |content| {
+        try testing.expect(StreamHandler.programResumeBody(.{
+            .content = content,
+            .truncated = false,
+            .terminator = .bel,
+        }) == null);
     }
 }
 

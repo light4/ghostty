@@ -345,6 +345,9 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
         .terminal_stream = .init(.{
             .allocator = alloc,
             .handler = handler,
+            // Unknown OSCs reach the handler so it can pick out the Program
+            // Resume Protocol (OSC 7577). See StreamHandler.oscUnknown.
+            .osc_unknown_max_bytes = StreamHandler.program_resume_max_bytes,
         }),
         .thread_enter_state = thread_enter_state,
     };

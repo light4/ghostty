@@ -675,6 +675,11 @@ pub fn init(
             // don't leak GHOSTTY_LOG to any subprocesses
             _ = env.orderedRemove("GHOSTTY_LOG");
 
+            // Program Resume Protocol (OSC 7577): a terminal must never pass
+            // on a token from its own environment. An apprt that supports
+            // the protocol sets a fresh per-surface token via env_override.
+            _ = env.orderedRemove("OSC7577_TOKEN");
+
             var buf: [18]u8 = undefined;
             try env.put(
                 "GHOSTTY_SURFACE_ID",
@@ -1139,6 +1144,24 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         .close => self.close(),
 
         .child_exited => |v| self.childExited(v),
+
+        .program_resume => |w| {
+            defer w.deinit();
+
+            // The body is forwarded unverified. Only the apprt knows the
+            // token, so it verifies the mac and decides whether to keep it.
+            var stack_buf: [256]u8 = undefined;
+            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.alloc);
+            const alloc = stack.allocator();
+            const body = try alloc.dupeSentinel(u8, w.slice(), 0);
+            defer alloc.free(body);
+
+            _ = try self.rt_app.performAction(
+                .{ .surface = self },
+                .program_resume,
+                .{ .body = body },
+            );
+        },
 
         .desktop_notification => |notification| {
             if (!self.config.desktop_notifications) {

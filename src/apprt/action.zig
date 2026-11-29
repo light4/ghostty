@@ -367,6 +367,12 @@ pub const Action = union(Key) {
     /// Set the application window theme for this session.
     set_window_theme: WindowTheme,
 
+    /// A Program Resume Protocol (OSC 7577) report from the running
+    /// program. The body is unverified: the apprt that set the
+    /// surface's OSC7577_TOKEN verifies the mac and decides whether
+    /// to keep it. Apprts that don't support the protocol ignore it.
+    program_resume: ProgramResume,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -440,6 +446,7 @@ pub const Action = union(Key) {
         move_tab_to_new_window,
         resize_window,
         set_window_theme,
+        program_resume,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -810,6 +817,32 @@ pub const Pwd = struct {
         writer: *std.Io.Writer,
     ) !void {
         try writer.print("{s}{{ {s} }}", .{ @typeName(@This()), value.pwd });
+    }
+};
+
+pub const ProgramResume = struct {
+    /// The report body after "7577;", exactly as the program sent it.
+    body: [:0]const u8,
+
+    // Sync with: ghostty_action_program_resume_s
+    pub const C = extern struct {
+        body: [*:0]const u8,
+    };
+
+    pub fn cval(self: ProgramResume) C {
+        return .{
+            .body = self.body.ptr,
+        };
+    }
+
+    pub fn format(
+        value: @This(),
+        comptime _: []const u8,
+        _: std.fmt.Options,
+        writer: *std.Io.Writer,
+    ) !void {
+        // Never log the body; a resume command may contain secrets.
+        try writer.print("{s}{{ {d} bytes }}", .{ @typeName(@This()), value.body.len });
     }
 };
 

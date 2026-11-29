@@ -743,6 +743,12 @@ typedef struct {
   const char* pwd;
 } ghostty_action_pwd_s;
 
+// apprt.action.ProgramResume
+typedef struct {
+  // The unverified OSC 7577 report body, after "7577;".
+  const char* body;
+} ghostty_action_program_resume_s;
+
 // apprt.action.OpenConfig
 typedef enum {
   // Open the config in the OS default editor.
@@ -1041,6 +1047,7 @@ typedef enum {
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
   GHOSTTY_ACTION_SET_WINDOW_THEME,
+  GHOSTTY_ACTION_PROGRAM_RESUME,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1086,6 +1093,7 @@ typedef union {
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
   ghostty_action_window_theme_e set_window_theme;
+  ghostty_action_program_resume_s program_resume;
 } ghostty_action_u;
 
 typedef struct {
